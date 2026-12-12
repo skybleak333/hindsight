@@ -16,10 +16,10 @@
  * back to re-sending its entire transcript every turn, forever (#4380).
  */
 import { closeSync, openSync, readSync } from "node:fs";
-import { StringDecoder } from "node:string_decoder";
 
 /** Read granularity. Large enough that a multi-MB transcript is a few hundred syscalls. */
 const CHUNK_BYTES = 64 * 1024;
+const NEWLINE = 0x0a;
 
 /**
  * Every record of a JSONL file, oldest first, one complete line at a time.
@@ -37,28 +37,33 @@ export function* readJsonl(path: string): Generator<string> {
   }
   try {
     const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
-    // StringDecoder holds back a trailing partial UTF-8 sequence, so a multi-byte character split
-    // across two chunks is reassembled instead of becoming two replacement chars.
-    const decoder = new StringDecoder("utf8");
-    let pending = "";
+    // The bytes of a record whose newline has not been read yet. They are joined and decoded once,
+    // when the record is complete: appending to a string and searching it again from its start on
+    // every read took time quadratic in the record's length (#7189). Decoding whole records also
+    // keeps a character split across two reads intact, as a newline byte is never part of one.
+    let pending: Buffer[] = [];
     let position = 0;
 
     for (;;) {
       const bytesRead = readSync(fd, buffer, 0, buffer.length, position);
       if (bytesRead <= 0) break;
       position += bytesRead;
-      pending += decoder.write(buffer.subarray(0, bytesRead));
+      const chunk = buffer.subarray(0, bytesRead);
 
+      let start = 0;
       let newline: number;
-      while ((newline = pending.indexOf("\n")) !== -1) {
-        yield pending.slice(0, newline);
-        pending = pending.slice(newline + 1);
+      while ((newline = chunk.indexOf(NEWLINE, start)) !== -1) {
+        const end = chunk.subarray(start, newline);
+        start = newline + 1;
+        yield (pending.length ? Buffer.concat([...pending, end]) : end).toString("utf8");
+        pending = [];
       }
+      // Copied, because the next read overwrites `buffer`.
+      if (start < bytesRead) pending.push(Buffer.from(chunk.subarray(start)));
     }
 
-    pending += decoder.end();
     // A final record with no trailing newline still counts.
-    if (pending) yield pending;
+    if (pending.length) yield Buffer.concat(pending).toString("utf8");
   } finally {
     closeSync(fd);
   }
