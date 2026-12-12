@@ -62,6 +62,22 @@ describe("readJsonl", () => {
     expect(lines[1]).toBe("second");
   });
 
+  it("reassembles a record that spans many reads, next to short ones", () => {
+    // Multi-byte text all the way through, so characters are split at several read boundaries.
+    const long = "é漢😀".repeat(60_000);
+    writeFileSync(file, `first\n${long}\nlast`);
+    expect(read()).toEqual(["first", long, "last"]);
+  });
+
+  it("reads a long record in time linear in its length (#7189)", () => {
+    // Searching the unfinished record again on every read made this take over 4 s, and a transcript
+    // of such records ran the Stop hook into the host's timeout: nothing was retained or logged.
+    writeFileSync(file, "x".repeat(64 * 1024 * 1024) + "\n");
+    const started = performance.now();
+    expect(read()).toHaveLength(1);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("yields nothing for a missing file instead of throwing", () => {
     expect(read()).toEqual([]);
   });
